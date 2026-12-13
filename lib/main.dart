@@ -15,7 +15,7 @@ class ParishApp extends StatelessWidget {
       title: 'Our Lady of the Lake',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF17365D)),
+        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF294F53)),
         useMaterial3: true,
       ),
       home: const ParishHomePage(),
@@ -160,7 +160,7 @@ class _ParishHomePageState extends State<ParishHomePage> {
       },
       child: Scaffold(
         appBar: AppBar(
-          backgroundColor: const Color(0xFF17365D),
+          backgroundColor: const Color(0xFF294F53),
           foregroundColor: Colors.white,
           title: const Text('Our Lady of the Lake'),
           leading: IconButton(
