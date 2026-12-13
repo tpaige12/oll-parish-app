@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 void main() {
   runApp(const ParishApp());
@@ -51,6 +52,7 @@ class _ParishHomePageState extends State<ParishHomePage> {
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setNavigationDelegate(
         NavigationDelegate(
+          onNavigationRequest: handleNavigation,
           onPageStarted: (String url) {
             if (mounted) {
               setState(() {
@@ -66,6 +68,8 @@ class _ParishHomePageState extends State<ParishHomePage> {
             }
           },
           onPageFinished: (String url) async {
+            await enableSameWindowLinks();
+
             if (scrollToNews) {
               scrollToNews = false;
               await jumpToNews();
@@ -74,6 +78,56 @@ class _ParishHomePageState extends State<ParishHomePage> {
         ),
       )
       ..loadRequest(Uri.parse(homeUrl));
+  }
+
+  Future<NavigationDecision> handleNavigation(NavigationRequest request) async {
+    final uri = Uri.tryParse(request.url);
+
+    if (uri == null) {
+      return NavigationDecision.prevent;
+    }
+
+    debugPrint('Navigation request: ${request.url}');
+
+    if ((uri.scheme == 'https' || uri.scheme == 'http') &&
+        uri.path.toLowerCase().endsWith('.pdf')) {
+      await openExternalPdf(uri);
+      return NavigationDecision.prevent;
+    }
+
+    return NavigationDecision.navigate;
+  }
+
+  Future<void> openExternalPdf(Uri uri) async {
+    debugPrint('PDF detected: $uri');
+
+    bool opened = false;
+
+    try {
+      opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (error) {
+      debugPrint('PDF launch error: $error');
+    }
+
+    if (!opened && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Unable to open the bulletin PDF.')),
+      );
+    }
+  }
+
+  Future<void> enableSameWindowLinks() async {
+    await controller.runJavaScript('''
+      (function() {
+        document.addEventListener('click', function(event) {
+          const link = event.target.closest('a[href]');
+
+          if (link && link.target.toLowerCase() === '_blank') {
+            link.target = '_self';
+          }
+        }, true);
+      })();
+    ''');
   }
 
   Future<void> jumpToNews() async {
