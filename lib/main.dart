@@ -1,7 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:flutter/services.dart';
+
 import 'screens/pdf_viewer_screen.dart';
+import 'screens/saved_bulletins_screen.dart';
 
 void main() {
   runApp(const ParishApp());
@@ -43,6 +45,7 @@ class _ParishHomePageState extends State<ParishHomePage> {
   int loadingProgress = 0;
   int selectedIndex = 0;
   bool scrollToNews = false;
+  bool pdfViewerOpen = false;
 
   @override
   void initState() {
@@ -91,23 +94,37 @@ class _ParishHomePageState extends State<ParishHomePage> {
 
     if ((uri.scheme == 'https' || uri.scheme == 'http') &&
         uri.path.toLowerCase().endsWith('.pdf')) {
-      await openNativePdf(uri);
+      openNativePdf(uri);
       return NavigationDecision.prevent;
     }
 
     return NavigationDecision.navigate;
   }
 
-    Future<void> openNativePdf(Uri uri) async {
+  Future<void> openNativePdf(Uri uri) async {
+    if (!mounted || pdfViewerOpen) return;
+
+    pdfViewerOpen = true;
+
     debugPrint('Opening native PDF viewer: $uri');
 
+    try {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (context) => PdfViewerScreen(pdfUri: uri),
+        ),
+      );
+    } finally {
+      pdfViewerOpen = false;
+    }
+  }
+
+  Future<void> openSavedBulletins() async {
     if (!mounted) return;
 
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (context) => PdfViewerScreen(
-          pdfUri: uri,
-        ),
+        builder: (context) => const SavedBulletinsScreen(),
       ),
     );
   }
@@ -115,6 +132,10 @@ class _ParishHomePageState extends State<ParishHomePage> {
   Future<void> enableSameWindowLinks() async {
     await controller.runJavaScript('''
       (function() {
+        if (window.parishLinkHandlerInstalled) return;
+
+        window.parishLinkHandlerInstalled = true;
+
         document.addEventListener('click', function(event) {
           const link = event.target.closest('a[href]');
 
@@ -219,6 +240,12 @@ class _ParishHomePageState extends State<ParishHomePage> {
             onPressed: goBack,
           ),
           actions: [
+            if (selectedIndex == 1)
+              IconButton(
+                icon: const Icon(Icons.folder_open),
+                tooltip: 'Saved Bulletins',
+                onPressed: openSavedBulletins,
+              ),
             IconButton(
               icon: const Icon(Icons.refresh),
               tooltip: 'Refresh',
