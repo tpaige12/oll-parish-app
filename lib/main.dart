@@ -1,5 +1,6 @@
-﻿import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import 'package:flutter/services.dart';
 
 void main() {
   runApp(const ParishApp());
@@ -32,9 +33,15 @@ class ParishHomePage extends StatefulWidget {
 class _ParishHomePageState extends State<ParishHomePage> {
   static const String homeUrl = 'https://www.ollsouthwick.org/';
 
+  static const String bulletinUrl = 'https://www.ollsouthwick.org/bulletin';
+
+  static const String massTimesUrl = 'https://www.ollsouthwick.org/#MassTimes';
+
   late final WebViewController controller;
 
   int loadingProgress = 0;
+  int selectedIndex = 0;
+  bool scrollToNews = false;
 
   @override
   void initState() {
@@ -44,6 +51,13 @@ class _ParishHomePageState extends State<ParishHomePage> {
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setNavigationDelegate(
         NavigationDelegate(
+          onPageStarted: (String url) {
+            if (mounted) {
+              setState(() {
+                loadingProgress = 0;
+              });
+            }
+          },
           onProgress: (int progress) {
             if (mounted) {
               setState(() {
@@ -51,65 +65,151 @@ class _ParishHomePageState extends State<ParishHomePage> {
               });
             }
           },
+          onPageFinished: (String url) async {
+            if (scrollToNews) {
+              scrollToNews = false;
+              await jumpToNews();
+            }
+          },
         ),
       )
       ..loadRequest(Uri.parse(homeUrl));
   }
 
+  Future<void> jumpToNews() async {
+    await controller.runJavaScript('''
+      (function() {
+        const headings = document.querySelectorAll(
+          'h1, h2, h3, h4, h5, h6'
+        );
+
+        for (const heading of headings) {
+          if (heading.textContent
+              .toLowerCase()
+              .includes('flocknote community')) {
+            heading.scrollIntoView({
+              behavior: 'smooth',
+              block: 'start'
+            });
+            break;
+          }
+        }
+      })();
+    ''');
+  }
+
+  Future<void> navigateTo(int index) async {
+    setState(() {
+      selectedIndex = index;
+    });
+
+    scrollToNews = false;
+
+    switch (index) {
+      case 0:
+        await controller.loadRequest(Uri.parse(homeUrl));
+        break;
+
+      case 1:
+        await controller.loadRequest(Uri.parse(bulletinUrl));
+        break;
+
+      case 2:
+        final currentUrl = await controller.currentUrl();
+
+        if (currentUrl == homeUrl || currentUrl == massTimesUrl) {
+          await jumpToNews();
+        } else {
+          scrollToNews = true;
+          await controller.loadRequest(Uri.parse(homeUrl));
+        }
+        break;
+
+      case 3:
+        await controller.loadRequest(Uri.parse(massTimesUrl));
+        break;
+    }
+  }
+
+  Future<void> goBack() async {
+    if (await controller.canGoBack()) {
+      await controller.goBack();
+    } else {
+      await navigateTo(0);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        backgroundColor: const Color(0xFF17365D),
-        foregroundColor: Colors.white,
-        title: const Text('Our Lady of the Lake'),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh),
-            tooltip: 'Refresh',
-            onPressed: () {
-              controller.reload();
-            },
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) async {
+        if (didPop) return;
+
+        if (await controller.canGoBack()) {
+          await controller.goBack();
+        } else {
+          final currentUrl = await controller.currentUrl();
+
+          if (currentUrl != homeUrl) {
+            await navigateTo(0);
+          } else {
+            await SystemNavigator.pop();
+          }
+        }
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          backgroundColor: const Color(0xFF17365D),
+          foregroundColor: Colors.white,
+          title: const Text('Our Lady of the Lake'),
+          leading: IconButton(
+            icon: const Icon(Icons.arrow_back),
+            tooltip: 'Back',
+            onPressed: goBack,
           ),
-        ],
-      ),
-      body: SafeArea(
-        child: Column(
-          children: [
-            if (loadingProgress < 100)
-              LinearProgressIndicator(value: loadingProgress / 100),
-            Expanded(child: WebViewWidget(controller: controller)),
+          actions: [
+            IconButton(
+              icon: const Icon(Icons.refresh),
+              tooltip: 'Refresh',
+              onPressed: () {
+                controller.reload();
+              },
+            ),
           ],
         ),
-      ),
-      bottomNavigationBar: BottomAppBar(
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-          children: [
-            IconButton(
-              icon: const Icon(Icons.arrow_back),
-              tooltip: 'Back',
-              onPressed: () async {
-                if (await controller.canGoBack()) {
-                  await controller.goBack();
-                }
-              },
+        body: SafeArea(
+          child: Column(
+            children: [
+              if (loadingProgress < 100)
+                LinearProgressIndicator(value: loadingProgress / 100),
+              Expanded(child: WebViewWidget(controller: controller)),
+            ],
+          ),
+        ),
+        bottomNavigationBar: NavigationBar(
+          selectedIndex: selectedIndex,
+          onDestinationSelected: navigateTo,
+          destinations: const [
+            NavigationDestination(
+              icon: Icon(Icons.home_outlined),
+              selectedIcon: Icon(Icons.home),
+              label: 'Home',
             ),
-            IconButton(
-              icon: const Icon(Icons.home),
-              tooltip: 'Home',
-              onPressed: () {
-                controller.loadRequest(Uri.parse(homeUrl));
-              },
+            NavigationDestination(
+              icon: Icon(Icons.description_outlined),
+              selectedIcon: Icon(Icons.description),
+              label: 'Bulletins',
             ),
-            IconButton(
-              icon: const Icon(Icons.arrow_forward),
-              tooltip: 'Forward',
-              onPressed: () async {
-                if (await controller.canGoForward()) {
-                  await controller.goForward();
-                }
-              },
+            NavigationDestination(
+              icon: Icon(Icons.notifications_outlined),
+              selectedIcon: Icon(Icons.notifications),
+              label: 'News',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.church_outlined),
+              selectedIcon: Icon(Icons.church),
+              label: 'Mass Times',
             ),
           ],
         ),
@@ -117,4 +217,3 @@ class _ParishHomePageState extends State<ParishHomePage> {
     );
   }
 }
-
