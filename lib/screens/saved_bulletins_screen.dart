@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:pdfrx/pdfrx.dart';
 
 import '../services/bulletin_storage.dart';
+import '../services/bulletin_sharing.dart';
 
 class SavedBulletinsScreen extends StatefulWidget {
   const SavedBulletinsScreen({super.key});
@@ -80,14 +81,8 @@ class _SavedBulletinsScreenState extends State<SavedBulletinsScreen> {
   Future<void> openBulletin(File file) async {
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (context) => Scaffold(
-          appBar: AppBar(
-            backgroundColor: const Color(0xFF294F53),
-            foregroundColor: Colors.white,
-            title: Text(bulletinTitle(file)),
-          ),
-          body: SafeArea(child: PdfViewer.file(file.path)),
-        ),
+        builder: (context) =>
+            OfflineBulletinViewer(file: file, title: bulletinTitle(file)),
       ),
     );
   }
@@ -201,6 +196,93 @@ class _SavedBulletinsScreenState extends State<SavedBulletinsScreen> {
                 },
               ),
       ),
+    );
+  }
+}
+
+class OfflineBulletinViewer extends StatefulWidget {
+  final File file;
+  final String title;
+
+  const OfflineBulletinViewer({
+    super.key,
+    required this.file,
+    required this.title,
+  });
+
+  @override
+  State<OfflineBulletinViewer> createState() => _OfflineBulletinViewerState();
+}
+
+class _OfflineBulletinViewerState extends State<OfflineBulletinViewer> {
+  bool isSharing = false;
+
+  Future<void> shareBulletin(BuildContext buttonContext) async {
+    if (isSharing) return;
+
+    final box = buttonContext.findRenderObject() as RenderBox?;
+
+    if (box == null || !box.hasSize) return;
+
+    final shareOrigin = box.localToGlobal(Offset.zero) & box.size;
+
+    setState(() {
+      isSharing = true;
+    });
+
+    try {
+      await BulletinSharing.shareFile(
+        widget.file,
+        sharePositionOrigin: shareOrigin,
+      );
+    } catch (error) {
+      debugPrint('Offline bulletin sharing error: $error');
+
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Unable to share bulletin.')),
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          isSharing = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        backgroundColor: const Color(0xFF294F53),
+        foregroundColor: Colors.white,
+        title: Text(widget.title),
+        actions: [
+          if (isSharing)
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: SizedBox(
+                width: 22,
+                height: 22,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: Colors.white,
+                ),
+              ),
+            )
+          else
+            Builder(
+              builder: (buttonContext) => IconButton(
+                icon: const Icon(Icons.share),
+                tooltip: 'Share bulletin',
+                onPressed: () => shareBulletin(buttonContext),
+              ),
+            ),
+        ],
+      ),
+      body: SafeArea(child: PdfViewer.file(widget.file.path)),
     );
   }
 }
