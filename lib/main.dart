@@ -1,10 +1,15 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:flutter/services.dart';
 
 import 'screens/pdf_viewer_screen.dart';
 import 'screens/saved_bulletins_screen.dart';
+import 'screens/offline_screen.dart';
+
 import 'services/external_link_service.dart';
+import 'services/connectivity_service.dart';
 
 void main() {
   runApp(const ParishApp());
@@ -34,7 +39,8 @@ class ParishHomePage extends StatefulWidget {
   State<ParishHomePage> createState() => _ParishHomePageState();
 }
 
-class _ParishHomePageState extends State<ParishHomePage> {
+class _ParishHomePageState extends State<ParishHomePage>
+    with WidgetsBindingObserver {
   static const String homeUrl = 'https://www.ollsouthwick.org/';
 
   static const String bulletinUrl = 'https://www.ollsouthwick.org/bulletin';
@@ -43,6 +49,10 @@ class _ParishHomePageState extends State<ParishHomePage> {
 
   late final WebViewController controller;
 
+  final ConnectivityService connectivityService = ConnectivityService();
+
+  StreamSubscription<bool>? connectivitySubscription;
+
   int loadingProgress = 0;
   int selectedIndex = 0;
 
@@ -50,22 +60,39 @@ class _ParishHomePageState extends State<ParishHomePage> {
   bool pdfViewerOpen = false;
   bool externalLinkOpening = false;
 
+  bool checkingConnectivity = true;
+  bool hasNetworkConnection = true;
+  bool websiteLoadFailed = false;
+  bool retryInProgress = false;
+
+  String lastRequestedUrl = homeUrl;
+
   @override
   void initState() {
     super.initState();
+
+    WidgetsBinding.instance.addObserver(this);
 
     controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setNavigationDelegate(
         NavigationDelegate(
           onNavigationRequest: handleNavigation,
+
           onPageStarted: (String url) {
-            if (mounted) {
-              setState(() {
-                loadingProgress = 0;
-              });
+            if (!mounted) return;
+
+            final uri = Uri.tryParse(url);
+
+            if (uri != null && ExternalLinkService.isParishWebsite(uri)) {
+              lastRequestedUrl = url;
             }
+
+            setState(() {
+              loadingProgress = 0;
+            });
           },
+
           onProgress: (int progress) {
             if (mounted) {
               setState(() {
@@ -73,7 +100,12 @@ class _ParishHomePageState extends State<ParishHomePage> {
               });
             }
           },
+
           onPageFinished: (String url) async {
+            if (!mounted || websiteLoadFailed || !hasNetworkConnection) {
+              return;
+            }
+
             await enableSameWindowLinks();
 
             if (scrollToNews) {
@@ -81,10 +113,172 @@ class _ParishHomePageState extends State<ParishHomePage> {
               await jumpToNews();
             }
           },
+
+          onWebResourceError: handleWebResourceError,
         ),
-      )
-      ..loadRequest(Uri.parse(homeUrl));
+      );
+
+    initializeConnectivity();
   }
+
+  // CONNECTIVITY MANAGEMENT
+
+  Future<void> initializeConnectivity() async {
+    connectivitySubscription = connectivityService.connectionChanges.listen(
+      (connected) {
+        if (!checkingConnectivity) {
+          handleConnectivityChange(connected);
+        }
+      },
+      onError: (Object error) {
+        debugPrint('Connectivity monitoring error: $error');
+      },
+    );
+
+    bool connected = true;
+
+    try {
+      connected = await connectivityService.hasNetworkConnection();
+    } catch (error) {
+      debugPrint('Initial connectivity check failed: $error');
+    }
+
+    if (!mounted) return;
+
+    setState(() {
+      hasNetworkConnection = connected;
+      checkingConnectivity = false;
+    });
+
+    if (connected) {
+      await loadParishPage(homeUrl);
+    }
+  }
+
+  Future<void> handleConnectivityChange(bool connected) async {
+    if (!mounted) return;
+
+    final wasConnected = hasNetworkConnection;
+
+    setState(() {
+      hasNetworkConnection = connected;
+    });
+
+    debugPrint('Network connection available: $connected');
+
+    if (!connected) {
+      return;
+    }
+
+    if (!wasConnected) {
+      await retryConnection();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      recheckConnectivity();
+    }
+  }
+
+  Future<void> recheckConnectivity() async {
+    if (checkingConnectivity) return;
+
+    try {
+      final connected = await connectivityService.hasNetworkConnection();
+
+      if (!mounted) return;
+
+      await handleConnectivityChange(connected);
+    } catch (error) {
+      debugPrint('Connectivity check failed: $error');
+    }
+  }
+
+  Future<void> retryConnection() async {
+    if (!mounted || retryInProgress) return;
+
+    setState(() {
+      retryInProgress = true;
+    });
+
+    try {
+      final connected = await connectivityService.hasNetworkConnection();
+
+      if (!mounted) return;
+
+      setState(() {
+        hasNetworkConnection = connected;
+      });
+
+      if (connected) {
+        await loadParishPage(lastRequestedUrl);
+      }
+    } catch (error) {
+      debugPrint('Retry failed: $error');
+
+      if (mounted) {
+        setState(() {
+          websiteLoadFailed = true;
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          retryInProgress = false;
+        });
+      }
+    }
+  }
+
+  // WEBSITE LOADING AND ERROR HANDLING
+
+  Future<void> loadParishPage(String url) async {
+    if (!mounted) return;
+
+    lastRequestedUrl = url;
+
+    if (!hasNetworkConnection) {
+      return;
+    }
+
+    setState(() {
+      websiteLoadFailed = false;
+      loadingProgress = 0;
+    });
+
+    try {
+      await controller.loadRequest(Uri.parse(url));
+    } catch (error) {
+      debugPrint('Website loading error: $error');
+
+      if (mounted) {
+        setState(() {
+          websiteLoadFailed = true;
+          loadingProgress = 100;
+        });
+      }
+    }
+  }
+
+  void handleWebResourceError(WebResourceError error) {
+    debugPrint('WebView error: ${error.description}');
+
+    // Ignore errors involving embedded website resources.
+    if (error.isForMainFrame != true) {
+      return;
+    }
+
+    if (!mounted) return;
+
+    setState(() {
+      websiteLoadFailed = true;
+      loadingProgress = 100;
+    });
+  }
+
+  // WEBSITE NAVIGATION
 
   Future<NavigationDecision> handleNavigation(NavigationRequest request) async {
     final uri = Uri.tryParse(request.url);
@@ -126,6 +320,8 @@ class _ParishHomePageState extends State<ParishHomePage> {
 
     // Keep parish website navigation inside the app.
     if (ExternalLinkService.isParishWebsite(uri)) {
+      lastRequestedUrl = request.url;
+
       return NavigationDecision.navigate;
     }
 
@@ -135,7 +331,6 @@ class _ParishHomePageState extends State<ParishHomePage> {
       return NavigationDecision.prevent;
     }
 
-    // Preserve other existing navigation behavior.
     return NavigationDecision.navigate;
   }
 
@@ -180,6 +375,8 @@ class _ParishHomePageState extends State<ParishHomePage> {
         .showSnackBar(SnackBar(content: Text(message)));
   }
 
+  // BULLETIN FUNCTIONALITY
+
   Future<void> openNativePdf(Uri uri) async {
     if (!mounted || pdfViewerOpen) return;
 
@@ -208,47 +405,61 @@ class _ParishHomePageState extends State<ParishHomePage> {
     );
   }
 
+  // WEBSITE JAVASCRIPT SUPPORT
+
   Future<void> enableSameWindowLinks() async {
-    await controller.runJavaScript('''
-      (function() {
-        if (window.parishLinkHandlerInstalled) return;
+    try {
+      await controller.runJavaScript('''
+        (function() {
+          if (window.parishLinkHandlerInstalled) return;
 
-        window.parishLinkHandlerInstalled = true;
+          window.parishLinkHandlerInstalled = true;
 
-        document.addEventListener('click', function(event) {
-          const link = event.target.closest('a[href]');
+          document.addEventListener('click', function(event) {
+            const link = event.target.closest('a[href]');
 
-          if (link && link.target.toLowerCase() === '_blank') {
-            link.target = '_self';
-          }
-        }, true);
-      })();
-    ''');
+            if (link && link.target.toLowerCase() === '_blank') {
+              link.target = '_self';
+            }
+          }, true);
+        })();
+      ''');
+    } catch (error) {
+      debugPrint('Link handler error: $error');
+    }
   }
 
   Future<void> jumpToNews() async {
-    await controller.runJavaScript('''
-      (function() {
-        const headings = document.querySelectorAll(
-          'h1, h2, h3, h4, h5, h6'
-        );
+    try {
+      await controller.runJavaScript('''
+        (function() {
+          const headings = document.querySelectorAll(
+            'h1, h2, h3, h4, h5, h6'
+          );
 
-        for (const heading of headings) {
-          if (heading.textContent
-              .toLowerCase()
-              .includes('flocknote community')) {
-            heading.scrollIntoView({
-              behavior: 'smooth',
-              block: 'start'
-            });
-            break;
+          for (const heading of headings) {
+            if (heading.textContent
+                .toLowerCase()
+                .includes('flocknote community')) {
+              heading.scrollIntoView({
+                behavior: 'smooth',
+                block: 'start'
+              });
+              break;
+            }
           }
-        }
-      })();
-    ''');
+        })();
+      ''');
+    } catch (error) {
+      debugPrint('News navigation error: $error');
+    }
   }
 
+  // NATIVE NAVIGATION
+
   Future<void> navigateTo(int index) async {
+    if (!mounted) return;
+
     setState(() {
       selectedIndex = index;
     });
@@ -257,31 +468,42 @@ class _ParishHomePageState extends State<ParishHomePage> {
 
     switch (index) {
       case 0:
-        await controller.loadRequest(Uri.parse(homeUrl));
+        await loadParishPage(homeUrl);
         break;
 
       case 1:
-        await controller.loadRequest(Uri.parse(bulletinUrl));
+        await loadParishPage(bulletinUrl);
         break;
 
       case 2:
+        if (!hasNetworkConnection || websiteLoadFailed) {
+          scrollToNews = true;
+          await loadParishPage(homeUrl);
+          break;
+        }
+
         final currentUrl = await controller.currentUrl();
 
         if (currentUrl == homeUrl || currentUrl == massTimesUrl) {
           await jumpToNews();
         } else {
           scrollToNews = true;
-          await controller.loadRequest(Uri.parse(homeUrl));
+          await loadParishPage(homeUrl);
         }
         break;
 
       case 3:
-        await controller.loadRequest(Uri.parse(massTimesUrl));
+        await loadParishPage(massTimesUrl);
         break;
     }
   }
 
   Future<void> goBack() async {
+    if (!hasNetworkConnection || websiteLoadFailed) {
+      await navigateTo(0);
+      return;
+    }
+
     if (await controller.canGoBack()) {
       await controller.goBack();
     } else {
@@ -289,12 +511,131 @@ class _ParishHomePageState extends State<ParishHomePage> {
     }
   }
 
+  // WEBSITE ERROR SCREEN
+
+  Widget buildWebsiteErrorScreen() {
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 400),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const Icon(
+                Icons.cloud_off_outlined,
+                size: 72,
+                color: Color(0xFF294F53),
+              ),
+
+              const SizedBox(height: 24),
+
+              const Text(
+                'Unable to load the parish website',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+              ),
+
+              const SizedBox(height: 16),
+
+              const Text(
+                'The website may be temporarily unavailable '
+                'or your internet connection may be interrupted. '
+                'Please try again.',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 16),
+              ),
+
+              const SizedBox(height: 24),
+
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: retryInProgress ? null : retryConnection,
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('Try Again'),
+                ),
+              ),
+
+              const SizedBox(height: 12),
+
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: openSavedBulletins,
+                  icon: const Icon(Icons.folder_open),
+                  label: const Text('Saved Bulletins'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  // APPLICATION BODY
+
+  Widget buildBody() {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        // Keep the WebView mounted to preserve its state.
+        Offstage(
+          offstage:
+              checkingConnectivity ||
+              !hasNetworkConnection ||
+              websiteLoadFailed,
+          child: Column(
+            children: [
+              if (loadingProgress < 100)
+                LinearProgressIndicator(value: loadingProgress / 100),
+              Expanded(child: WebViewWidget(controller: controller)),
+            ],
+          ),
+        ),
+
+        if (checkingConnectivity)
+          const Center(child: CircularProgressIndicator())
+        else if (!hasNetworkConnection)
+          OfflineScreen(
+            onRetry: retryConnection,
+            onSavedBulletins: openSavedBulletins,
+          )
+        else if (websiteLoadFailed)
+          buildWebsiteErrorScreen(),
+      ],
+    );
+  }
+
+  // RESOURCE CLEANUP
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    connectivitySubscription?.cancel();
+
+    super.dispose();
+  }
+
+  // MAIN APPLICATION INTERFACE
+
   @override
   Widget build(BuildContext context) {
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, result) async {
         if (didPop) return;
+
+        if (!hasNetworkConnection || websiteLoadFailed) {
+          if (selectedIndex != 0) {
+            await navigateTo(0);
+          } else {
+            await SystemNavigator.pop();
+          }
+
+          return;
+        }
 
         if (await controller.canGoBack()) {
           await controller.goBack();
@@ -319,7 +660,9 @@ class _ParishHomePageState extends State<ParishHomePage> {
             onPressed: goBack,
           ),
           actions: [
-            if (selectedIndex == 1)
+            if (selectedIndex == 1 ||
+                !hasNetworkConnection ||
+                websiteLoadFailed)
               IconButton(
                 icon: const Icon(Icons.folder_open),
                 tooltip: 'Saved Bulletins',
@@ -328,21 +671,11 @@ class _ParishHomePageState extends State<ParishHomePage> {
             IconButton(
               icon: const Icon(Icons.refresh),
               tooltip: 'Refresh',
-              onPressed: () {
-                controller.reload();
-              },
+              onPressed: retryInProgress ? null : retryConnection,
             ),
           ],
         ),
-        body: SafeArea(
-          child: Column(
-            children: [
-              if (loadingProgress < 100)
-                LinearProgressIndicator(value: loadingProgress / 100),
-              Expanded(child: WebViewWidget(controller: controller)),
-            ],
-          ),
-        ),
+        body: SafeArea(child: buildBody()),
         bottomNavigationBar: NavigationBar(
           selectedIndex: selectedIndex,
           onDestinationSelected: navigateTo,
