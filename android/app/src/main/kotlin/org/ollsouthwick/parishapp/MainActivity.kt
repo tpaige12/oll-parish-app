@@ -1,5 +1,6 @@
-package org.ollsouthwick.oll_parish_app
+﻿package org.ollsouthwick.parishapp
 
 import io.flutter.embedding.android.FlutterActivity
 
 class MainActivity : FlutterActivity()
+
