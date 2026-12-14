@@ -95,6 +95,7 @@ class _ParishHomePageState extends State<ParishHomePage> {
 
     debugPrint('Navigation request: ${request.url}');
 
+    // Preserve embedded website content.
     if (!request.isMainFrame) {
       return NavigationDecision.navigate;
     }
@@ -105,14 +106,20 @@ class _ParishHomePageState extends State<ParishHomePage> {
       return NavigationDecision.prevent;
     }
 
-    // Open native telephone dialer.
+    // Open the native telephone dialer.
     if (ExternalLinkService.isTelephoneLink(uri)) {
       openExternalLink(uri);
       return NavigationDecision.prevent;
     }
 
-    // Open native email application.
+    // Open the native email application.
     if (ExternalLinkService.isEmailLink(uri)) {
+      openExternalLink(uri);
+      return NavigationDecision.prevent;
+    }
+
+    // Open mapping links externally.
+    if (ExternalLinkService.isMapLink(uri)) {
       openExternalLink(uri);
       return NavigationDecision.prevent;
     }
@@ -152,6 +159,8 @@ class _ParishHomePageState extends State<ParishHomePage> {
       message = 'Unable to open the telephone dialer.';
     } else if (ExternalLinkService.isEmailLink(uri)) {
       message = 'Unable to open an email application.';
+    } else if (ExternalLinkService.isMapLink(uri)) {
+      message = 'Unable to open the mapping application.';
     }
 
     ScaffoldMessenger.of(context)

@@ -26,6 +26,24 @@ class ExternalLinkService {
     return uri.scheme == 'mailto';
   }
 
+  static bool isMapLink(Uri uri) {
+    if (uri.scheme == 'geo' || uri.scheme == 'comgooglemaps') {
+      return true;
+    }
+
+    if (!isWebLink(uri)) return false;
+
+    final host = uri.host.toLowerCase();
+    final path = uri.path.toLowerCase();
+
+    return host == 'maps.google.com' ||
+        host == 'maps.apple.com' ||
+        host == 'maps.app.goo.gl' ||
+        (host == 'goo.gl' && path.startsWith('/maps')) ||
+        ((host == 'google.com' || host == 'www.google.com') &&
+            (path == '/maps' || path.startsWith('/maps/')));
+  }
+
   static bool isExternalWebsite(Uri uri) {
     return isWebLink(uri) && !isParishWebsite(uri);
   }
