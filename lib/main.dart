@@ -47,11 +47,17 @@ class _ParishHomePageState extends State<ParishHomePage>
 
   static const String massTimesUrl = 'https://www.ollsouthwick.org/#MassTimes';
 
+  static const Duration websiteTimeout = Duration(seconds: 30);
+
+  static const Color parishColor = Color(0xFF294F53);
+
   late final WebViewController controller;
 
   final ConnectivityService connectivityService = ConnectivityService();
 
   StreamSubscription<bool>? connectivitySubscription;
+
+  Timer? loadingTimeoutTimer;
 
   int loadingProgress = 0;
   int selectedIndex = 0;
@@ -64,8 +70,15 @@ class _ParishHomePageState extends State<ParishHomePage>
   bool hasNetworkConnection = true;
   bool websiteLoadFailed = false;
   bool retryInProgress = false;
+  bool pageLoading = false;
+  bool recoveringWebsite = false;
+  String? recoveryUrl;
 
   String lastRequestedUrl = homeUrl;
+
+  String websiteErrorMessage =
+      'The website may be temporarily unavailable. '
+      'Please try again.';
 
   @override
   void initState() {
@@ -78,43 +91,11 @@ class _ParishHomePageState extends State<ParishHomePage>
       ..setNavigationDelegate(
         NavigationDelegate(
           onNavigationRequest: handleNavigation,
-
-          onPageStarted: (String url) {
-            if (!mounted) return;
-
-            final uri = Uri.tryParse(url);
-
-            if (uri != null && ExternalLinkService.isParishWebsite(uri)) {
-              lastRequestedUrl = url;
-            }
-
-            setState(() {
-              loadingProgress = 0;
-            });
-          },
-
-          onProgress: (int progress) {
-            if (mounted) {
-              setState(() {
-                loadingProgress = progress;
-              });
-            }
-          },
-
-          onPageFinished: (String url) async {
-            if (!mounted || websiteLoadFailed || !hasNetworkConnection) {
-              return;
-            }
-
-            await enableSameWindowLinks();
-
-            if (scrollToNews) {
-              scrollToNews = false;
-              await jumpToNews();
-            }
-          },
-
+          onPageStarted: handlePageStarted,
+          onProgress: handleLoadingProgress,
+          onPageFinished: handlePageFinished,
           onWebResourceError: handleWebResourceError,
+          onHttpError: handleHttpError,
         ),
       );
 
@@ -162,11 +143,16 @@ class _ParishHomePageState extends State<ParishHomePage>
 
     setState(() {
       hasNetworkConnection = connected;
+
+      if (!connected) {
+        pageLoading = false;
+      }
     });
 
     debugPrint('Network connection available: $connected');
 
     if (!connected) {
+      cancelLoadingTimeout();
       return;
     }
 
@@ -218,11 +204,11 @@ class _ParishHomePageState extends State<ParishHomePage>
     } catch (error) {
       debugPrint('Retry failed: $error');
 
-      if (mounted) {
-        setState(() {
-          websiteLoadFailed = true;
-        });
-      }
+      showWebsiteError(
+        'Unable to reconnect to the parish website. '
+        'Please check your internet connection '
+        'and try again.',
+      );
     } finally {
       if (mounted) {
         setState(() {
@@ -232,7 +218,33 @@ class _ParishHomePageState extends State<ParishHomePage>
     }
   }
 
-  // WEBSITE LOADING AND ERROR HANDLING
+  // LOADING TIMEOUT MANAGEMENT
+
+  void startLoadingTimeout() {
+    cancelLoadingTimeout();
+
+    loadingTimeoutTimer = Timer(websiteTimeout, () {
+      if (!mounted || !pageLoading || !hasNetworkConnection) {
+        return;
+      }
+
+      debugPrint('Website loading timeout: $lastRequestedUrl');
+
+      showWebsiteError(
+        'The parish website is taking longer than '
+        'expected to respond. Your internet connection '
+        'may be slow or temporarily unavailable. '
+        'Please try again.',
+      );
+    });
+  }
+
+  void cancelLoadingTimeout() {
+    loadingTimeoutTimer?.cancel();
+    loadingTimeoutTimer = null;
+  }
+
+  // WEBSITE LOADING
 
   Future<void> loadParishPage(String url) async {
     if (!mounted) return;
@@ -244,38 +256,165 @@ class _ParishHomePageState extends State<ParishHomePage>
     }
 
     setState(() {
+      if (websiteLoadFailed || recoveringWebsite) {
+        recoveringWebsite = true;
+        recoveryUrl = url;
+      }
       websiteLoadFailed = false;
       loadingProgress = 0;
+      pageLoading = true;
     });
+
+    startLoadingTimeout();
 
     try {
       await controller.loadRequest(Uri.parse(url));
     } catch (error) {
       debugPrint('Website loading error: $error');
 
-      if (mounted) {
-        setState(() {
-          websiteLoadFailed = true;
-          loadingProgress = 100;
-        });
-      }
+      showWebsiteError(
+        'Unable to load the parish website. '
+        'Please check your internet connection '
+        'and try again.',
+      );
     }
   }
 
-  void handleWebResourceError(WebResourceError error) {
-    debugPrint('WebView error: ${error.description}');
-
-    // Ignore errors involving embedded website resources.
-    if (error.isForMainFrame != true) {
+  void handlePageStarted(String url) {
+    if (!mounted || !hasNetworkConnection) {
       return;
     }
+
+    if (recoveringWebsite && !_matchesRecoveryUrl(url)) return;
+
+    final uri = Uri.tryParse(url);
+
+    if (uri != null && ExternalLinkService.isParishWebsite(uri)) {
+      lastRequestedUrl = url;
+    }
+
+    if (websiteLoadFailed) return;
+
+    setState(() {
+      loadingProgress = 0;
+      pageLoading = true;
+    });
+
+    if (loadingTimeoutTimer == null) {
+      startLoadingTimeout();
+    }
+  }
+
+  void handleLoadingProgress(int progress) {
+    if (!mounted || websiteLoadFailed || !hasNetworkConnection) {
+      return;
+    }
+
+    setState(() {
+      loadingProgress = progress;
+    });
+  }
+
+  bool _matchesRecoveryUrl(String url) {
+    final expected = Uri.tryParse(recoveryUrl ?? '');
+    final actual = Uri.tryParse(url);
+    return expected != null &&
+        actual != null &&
+        expected.removeFragment() == actual.removeFragment();
+  }
+
+  Future<void> handlePageFinished(String url) async {
+    if (!mounted || websiteLoadFailed || !hasNetworkConnection) {
+      return;
+    }
+
+    if (recoveringWebsite && !_matchesRecoveryUrl(url)) return;
+
+    cancelLoadingTimeout();
+
+    setState(() {
+      recoveringWebsite = false;
+      recoveryUrl = null;
+      loadingProgress = 100;
+      pageLoading = false;
+    });
+
+    await enableSameWindowLinks();
+
+    if (scrollToNews) {
+      scrollToNews = false;
+      await jumpToNews();
+    }
+  }
+
+  // WEBSITE ERROR HANDLING
+
+  void showWebsiteError(String message) {
+    cancelLoadingTimeout();
 
     if (!mounted) return;
 
     setState(() {
       websiteLoadFailed = true;
+      recoveringWebsite = false;
+      recoveryUrl = null;
+      websiteErrorMessage = message;
       loadingProgress = 100;
+      pageLoading = false;
     });
+  }
+
+  void handleWebResourceError(WebResourceError error) {
+    debugPrint('WebView error: ${error.description}');
+
+    // Ignore errors involving embedded resources.
+    if (error.isForMainFrame != true) {
+      return;
+    }
+
+    showWebsiteError(
+      'The parish website could not be reached. '
+      'Please check your internet connection '
+      'and try again.',
+    );
+  }
+
+  void handleHttpError(HttpResponseError error) {
+    final statusCode = error.response?.statusCode;
+    final requestUri = error.request?.uri;
+    final expectedUri = Uri.tryParse(lastRequestedUrl);
+
+    debugPrint('HTTP response error: $statusCode - $requestUri');
+
+    if (requestUri == null || expectedUri == null) {
+      return;
+    }
+
+    if (requestUri.removeFragment() != expectedUri.removeFragment()) {
+      return;
+    }
+
+    if (statusCode == null || statusCode < 400) {
+      return;
+    }
+
+    if (statusCode == 404) {
+      showWebsiteError(
+        'The requested parish webpage could not '
+        'be found. Try again or select another '
+        'section of the app.',
+      );
+    } else if (statusCode >= 500) {
+      showWebsiteError(
+        'The parish website is temporarily '
+        'unavailable. Please try again later.',
+      );
+    } else {
+      showWebsiteError(
+        'The parish website returned an error '
+        '(HTTP $statusCode). Please try again.',
+      );
+    }
   }
 
   // WEBSITE NAVIGATION
@@ -289,43 +428,38 @@ class _ParishHomePageState extends State<ParishHomePage>
 
     debugPrint('Navigation request: ${request.url}');
 
-    // Preserve embedded website content.
     if (!request.isMainFrame) {
       return NavigationDecision.navigate;
     }
 
-    // Preserve native PDF viewing.
     if (ExternalLinkService.isPdfLink(uri)) {
       openNativePdf(uri);
       return NavigationDecision.prevent;
     }
 
-    // Open the native telephone dialer.
     if (ExternalLinkService.isTelephoneLink(uri)) {
       openExternalLink(uri);
       return NavigationDecision.prevent;
     }
 
-    // Open the native email application.
     if (ExternalLinkService.isEmailLink(uri)) {
       openExternalLink(uri);
       return NavigationDecision.prevent;
     }
 
-    // Open mapping links externally.
     if (ExternalLinkService.isMapLink(uri)) {
       openExternalLink(uri);
       return NavigationDecision.prevent;
     }
 
-    // Keep parish website navigation inside the app.
     if (ExternalLinkService.isParishWebsite(uri)) {
-      lastRequestedUrl = request.url;
+      if (!recoveringWebsite || _matchesRecoveryUrl(request.url)) {
+        lastRequestedUrl = request.url;
+      }
 
       return NavigationDecision.navigate;
     }
 
-    // Open external websites outside the parish app.
     if (ExternalLinkService.isExternalWebsite(uri)) {
       openExternalLink(uri);
       return NavigationDecision.prevent;
@@ -476,7 +610,7 @@ class _ParishHomePageState extends State<ParishHomePage>
         break;
 
       case 2:
-        if (!hasNetworkConnection || websiteLoadFailed) {
+        if (!hasNetworkConnection || websiteLoadFailed || recoveringWebsite) {
           scrollToNews = true;
           await loadParishPage(homeUrl);
           break;
@@ -499,7 +633,7 @@ class _ParishHomePageState extends State<ParishHomePage>
   }
 
   Future<void> goBack() async {
-    if (!hasNetworkConnection || websiteLoadFailed) {
+    if (!hasNetworkConnection || websiteLoadFailed || recoveringWebsite) {
       await navigateTo(0);
       return;
     }
@@ -525,7 +659,7 @@ class _ParishHomePageState extends State<ParishHomePage>
               const Icon(
                 Icons.cloud_off_outlined,
                 size: 72,
-                color: Color(0xFF294F53),
+                color: parishColor,
               ),
 
               const SizedBox(height: 24),
@@ -538,12 +672,10 @@ class _ParishHomePageState extends State<ParishHomePage>
 
               const SizedBox(height: 16),
 
-              const Text(
-                'The website may be temporarily unavailable '
-                'or your internet connection may be interrupted. '
-                'Please try again.',
+              Text(
+                websiteErrorMessage,
                 textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 16),
+                style: const TextStyle(fontSize: 16),
               ),
 
               const SizedBox(height: 24),
@@ -574,22 +706,49 @@ class _ParishHomePageState extends State<ParishHomePage>
     );
   }
 
+  // LOADING INDICATOR
+
+  Widget buildLoadingIndicator() {
+    return Column(
+      children: [
+        LinearProgressIndicator(
+          value: loadingProgress > 0 && loadingProgress < 100
+              ? loadingProgress / 100
+              : null,
+        ),
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 12),
+          color: Theme.of(context).colorScheme.surface,
+          child: Text(
+            loadingProgress > 0 && loadingProgress < 100
+                ? 'Loading parish website... '
+                      '$loadingProgress%'
+                : 'Loading parish website...',
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontSize: 12, color: parishColor),
+          ),
+        ),
+      ],
+    );
+  }
+
   // APPLICATION BODY
 
   Widget buildBody() {
     return Stack(
       fit: StackFit.expand,
       children: [
-        // Keep the WebView mounted to preserve its state.
         Offstage(
           offstage:
               checkingConnectivity ||
               !hasNetworkConnection ||
-              websiteLoadFailed,
+              websiteLoadFailed ||
+              recoveringWebsite,
           child: Column(
             children: [
-              if (loadingProgress < 100)
-                LinearProgressIndicator(value: loadingProgress / 100),
+              if (pageLoading) buildLoadingIndicator(),
+
               Expanded(child: WebViewWidget(controller: controller)),
             ],
           ),
@@ -603,7 +762,19 @@ class _ParishHomePageState extends State<ParishHomePage>
             onSavedBulletins: openSavedBulletins,
           )
         else if (websiteLoadFailed)
-          buildWebsiteErrorScreen(),
+          buildWebsiteErrorScreen()
+        else if (recoveringWebsite)
+          ColoredBox(
+            color: Theme.of(context).colorScheme.surface,
+            child: Column(
+              children: [
+                buildLoadingIndicator(),
+                const Expanded(
+                  child: Center(child: CircularProgressIndicator()),
+                ),
+              ],
+            ),
+          ),
       ],
     );
   }
@@ -613,6 +784,9 @@ class _ParishHomePageState extends State<ParishHomePage>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+
+    cancelLoadingTimeout();
+
     connectivitySubscription?.cancel();
 
     super.dispose();
@@ -627,7 +801,7 @@ class _ParishHomePageState extends State<ParishHomePage>
       onPopInvokedWithResult: (didPop, result) async {
         if (didPop) return;
 
-        if (!hasNetworkConnection || websiteLoadFailed) {
+        if (!hasNetworkConnection || websiteLoadFailed || recoveringWebsite) {
           if (selectedIndex != 0) {
             await navigateTo(0);
           } else {
@@ -651,7 +825,7 @@ class _ParishHomePageState extends State<ParishHomePage>
       },
       child: Scaffold(
         appBar: AppBar(
-          backgroundColor: const Color(0xFF294F53),
+          backgroundColor: parishColor,
           foregroundColor: Colors.white,
           title: const Text('Our Lady of the Lake'),
           leading: IconButton(
@@ -668,6 +842,7 @@ class _ParishHomePageState extends State<ParishHomePage>
                 tooltip: 'Saved Bulletins',
                 onPressed: openSavedBulletins,
               ),
+
             IconButton(
               icon: const Icon(Icons.refresh),
               tooltip: 'Refresh',

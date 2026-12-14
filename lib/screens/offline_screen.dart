@@ -23,10 +23,20 @@ class OfflineScreen extends StatelessWidget {
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                const Icon(Icons.church_outlined, size: 72, color: parishColor),
-
+                Image.asset(
+                  'assets/branding/parish_logo.png',
+                  width: 120,
+                  height: 120,
+                  fit: BoxFit.contain,
+                  errorBuilder: (context, error, stackTrace) {
+                    return const Icon(
+                      Icons.church_outlined,
+                      size: 72,
+                      color: parishColor,
+                    );
+                  },
+                ),
                 const SizedBox(height: 16),
-
                 const Text(
                   'Our Lady of the Lake',
                   textAlign: TextAlign.center,
@@ -36,35 +46,27 @@ class OfflineScreen extends StatelessWidget {
                     color: parishColor,
                   ),
                 ),
-
                 const SizedBox(height: 32),
-
                 const Icon(
                   Icons.wifi_off_rounded,
                   size: 64,
                   color: Colors.grey,
                 ),
-
                 const SizedBox(height: 16),
-
                 const Text(
                   'You are currently offline',
                   textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
                 ),
-
                 const SizedBox(height: 12),
-
                 const Text(
-                  'An internet connection is needed to '
-                  'access the parish website. Please check '
-                  'your Wi-Fi or mobile data connection.',
+                  'An internet connection is needed to access '
+                  'the parish website. Please check your Wi-Fi '
+                  'or mobile data connection.',
                   textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 16),
                 ),
-
                 const SizedBox(height: 24),
-
                 SizedBox(
                   width: double.infinity,
                   child: FilledButton.icon(
@@ -73,9 +75,7 @@ class OfflineScreen extends StatelessWidget {
                     label: const Text('Try Again'),
                   ),
                 ),
-
                 const SizedBox(height: 12),
-
                 SizedBox(
                   width: double.infinity,
                   child: OutlinedButton.icon(
@@ -84,18 +84,14 @@ class OfflineScreen extends StatelessWidget {
                     label: const Text('Saved Bulletins'),
                   ),
                 ),
-
                 const SizedBox(height: 24),
-
                 const Text(
                   'Previously downloaded bulletins remain '
                   'available without an internet connection.',
                   textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 14),
                 ),
-
                 const SizedBox(height: 16),
-
                 const Text(
                   'The app will automatically try to reconnect '
                   'when your network connection is restored.',
