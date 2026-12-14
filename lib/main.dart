@@ -124,7 +124,18 @@ class _ParishHomePageState extends State<ParishHomePage> {
       return NavigationDecision.prevent;
     }
 
-    // Preserve existing website navigation.
+    // Keep parish website navigation inside the app.
+    if (ExternalLinkService.isParishWebsite(uri)) {
+      return NavigationDecision.navigate;
+    }
+
+    // Open external websites outside the parish app.
+    if (ExternalLinkService.isExternalWebsite(uri)) {
+      openExternalLink(uri);
+      return NavigationDecision.prevent;
+    }
+
+    // Preserve other existing navigation behavior.
     return NavigationDecision.navigate;
   }
 
@@ -161,6 +172,8 @@ class _ParishHomePageState extends State<ParishHomePage> {
       message = 'Unable to open an email application.';
     } else if (ExternalLinkService.isMapLink(uri)) {
       message = 'Unable to open the mapping application.';
+    } else if (ExternalLinkService.isExternalWebsite(uri)) {
+      message = 'Unable to open the external website.';
     }
 
     ScaffoldMessenger.of(context)
