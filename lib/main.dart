@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 
 import 'screens/pdf_viewer_screen.dart';
 import 'screens/saved_bulletins_screen.dart';
+import 'services/external_link_service.dart';
 
 void main() {
   runApp(const ParishApp());
@@ -44,8 +45,10 @@ class _ParishHomePageState extends State<ParishHomePage> {
 
   int loadingProgress = 0;
   int selectedIndex = 0;
+
   bool scrollToNews = false;
   bool pdfViewerOpen = false;
+  bool externalLinkOpening = false;
 
   @override
   void initState() {
@@ -92,13 +95,67 @@ class _ParishHomePageState extends State<ParishHomePage> {
 
     debugPrint('Navigation request: ${request.url}');
 
-    if ((uri.scheme == 'https' || uri.scheme == 'http') &&
-        uri.path.toLowerCase().endsWith('.pdf')) {
+    if (!request.isMainFrame) {
+      return NavigationDecision.navigate;
+    }
+
+    // Preserve native PDF viewing.
+    if (ExternalLinkService.isPdfLink(uri)) {
       openNativePdf(uri);
       return NavigationDecision.prevent;
     }
 
+    // Open native telephone dialer.
+    if (ExternalLinkService.isTelephoneLink(uri)) {
+      openExternalLink(uri);
+      return NavigationDecision.prevent;
+    }
+
+    // Open native email application.
+    if (ExternalLinkService.isEmailLink(uri)) {
+      openExternalLink(uri);
+      return NavigationDecision.prevent;
+    }
+
+    // Preserve existing website navigation.
     return NavigationDecision.navigate;
+  }
+
+  Future<void> openExternalLink(Uri uri) async {
+    if (!mounted || externalLinkOpening) return;
+
+    externalLinkOpening = true;
+
+    debugPrint('Opening external link: $uri');
+
+    try {
+      final opened = await ExternalLinkService.openExternalLink(uri);
+
+      if (!opened && mounted) {
+        showLinkError(uri);
+      }
+    } catch (error) {
+      debugPrint('External link error: $error');
+
+      if (mounted) {
+        showLinkError(uri);
+      }
+    } finally {
+      externalLinkOpening = false;
+    }
+  }
+
+  void showLinkError(Uri uri) {
+    String message = 'Unable to open this link.';
+
+    if (ExternalLinkService.isTelephoneLink(uri)) {
+      message = 'Unable to open the telephone dialer.';
+    } else if (ExternalLinkService.isEmailLink(uri)) {
+      message = 'Unable to open an email application.';
+    }
+
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> openNativePdf(Uri uri) async {
