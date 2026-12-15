@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart' show kDebugMode;
 
 import 'screens/pdf_viewer_screen.dart';
 import 'screens/saved_bulletins_screen.dart';
@@ -112,7 +113,7 @@ class _ParishHomePageState extends State<ParishHomePage>
         }
       },
       onError: (Object error) {
-        debugPrint('Connectivity monitoring error: $error');
+        logDebug('Connectivity monitoring error: $error');
       },
     );
 
@@ -121,7 +122,7 @@ class _ParishHomePageState extends State<ParishHomePage>
     try {
       connected = await connectivityService.hasNetworkConnection();
     } catch (error) {
-      debugPrint('Initial connectivity check failed: $error');
+      logDebug('Initial connectivity check failed: $error');
     }
 
     if (!mounted) return;
@@ -149,7 +150,7 @@ class _ParishHomePageState extends State<ParishHomePage>
       }
     });
 
-    debugPrint('Network connection available: $connected');
+    logDebug('Network connection available: $connected');
 
     if (!connected) {
       cancelLoadingTimeout();
@@ -178,7 +179,7 @@ class _ParishHomePageState extends State<ParishHomePage>
 
       await handleConnectivityChange(connected);
     } catch (error) {
-      debugPrint('Connectivity check failed: $error');
+      logDebug('Connectivity check failed: $error');
     }
   }
 
@@ -202,7 +203,7 @@ class _ParishHomePageState extends State<ParishHomePage>
         await loadParishPage(lastRequestedUrl);
       }
     } catch (error) {
-      debugPrint('Retry failed: $error');
+      logDebug('Retry failed: $error');
 
       showWebsiteError(
         'Unable to reconnect to the parish website. '
@@ -228,7 +229,7 @@ class _ParishHomePageState extends State<ParishHomePage>
         return;
       }
 
-      debugPrint('Website loading timeout: $lastRequestedUrl');
+      logDebug('Website loading timeout: $lastRequestedUrl');
 
       showWebsiteError(
         'The parish website is taking longer than '
@@ -244,10 +245,22 @@ class _ParishHomePageState extends State<ParishHomePage>
     loadingTimeoutTimer = null;
   }
 
+  void logDebug(String message) {
+    if (kDebugMode) {
+      debugPrint(message);
+    }
+  }
+
   // WEBSITE LOADING
 
   Future<void> loadParishPage(String url) async {
     if (!mounted) return;
+
+    final uri = Uri.tryParse(url);
+    if (uri == null || !ExternalLinkService.isParishWebsite(uri)) {
+      logDebug('Blocked unsupported parish URL.');
+      return;
+    }
 
     lastRequestedUrl = url;
 
@@ -268,9 +281,9 @@ class _ParishHomePageState extends State<ParishHomePage>
     startLoadingTimeout();
 
     try {
-      await controller.loadRequest(Uri.parse(url));
+      await controller.loadRequest(uri);
     } catch (error) {
-      debugPrint('Website loading error: $error');
+      logDebug('Website loading error: $error');
 
       showWebsiteError(
         'Unable to load the parish website. '
@@ -365,7 +378,7 @@ class _ParishHomePageState extends State<ParishHomePage>
   }
 
   void handleWebResourceError(WebResourceError error) {
-    debugPrint('WebView error: ${error.description}');
+    logDebug('WebView error: ${error.description}');
 
     // Ignore errors involving embedded resources.
     if (error.isForMainFrame != true) {
@@ -384,7 +397,7 @@ class _ParishHomePageState extends State<ParishHomePage>
     final requestUri = error.request?.uri;
     final expectedUri = Uri.tryParse(lastRequestedUrl);
 
-    debugPrint('HTTP response error: $statusCode - $requestUri');
+    logDebug('HTTP response error: $statusCode - $requestUri');
 
     if (requestUri == null || expectedUri == null) {
       return;
@@ -426,10 +439,13 @@ class _ParishHomePageState extends State<ParishHomePage>
       return NavigationDecision.prevent;
     }
 
-    debugPrint('Navigation request: ${request.url}');
+    logDebug('Navigation request: ${request.url}');
 
     if (!request.isMainFrame) {
-      return NavigationDecision.navigate;
+      return ExternalLinkService.isSecureWebLink(uri) ||
+              uri.toString() == 'about:blank'
+          ? NavigationDecision.navigate
+          : NavigationDecision.prevent;
     }
 
     if (ExternalLinkService.isPdfLink(uri)) {
@@ -465,15 +481,19 @@ class _ParishHomePageState extends State<ParishHomePage>
       return NavigationDecision.prevent;
     }
 
-    return NavigationDecision.navigate;
+    return NavigationDecision.prevent;
   }
 
   Future<void> openExternalLink(Uri uri) async {
-    if (!mounted || externalLinkOpening) return;
+    if (!mounted ||
+        externalLinkOpening ||
+        !ExternalLinkService.isSupportedExternalLink(uri)) {
+      return;
+    }
 
     externalLinkOpening = true;
 
-    debugPrint('Opening external link: $uri');
+    logDebug('Opening external link: $uri');
 
     try {
       final opened = await ExternalLinkService.openExternalLink(uri);
@@ -482,7 +502,7 @@ class _ParishHomePageState extends State<ParishHomePage>
         showLinkError(uri);
       }
     } catch (error) {
-      debugPrint('External link error: $error');
+      logDebug('External link error: $error');
 
       if (mounted) {
         showLinkError(uri);
@@ -516,7 +536,7 @@ class _ParishHomePageState extends State<ParishHomePage>
 
     pdfViewerOpen = true;
 
-    debugPrint('Opening native PDF viewer: $uri');
+    logDebug('Opening native PDF viewer: $uri');
 
     try {
       await Navigator.of(context).push(
@@ -543,6 +563,14 @@ class _ParishHomePageState extends State<ParishHomePage>
 
   Future<void> enableSameWindowLinks() async {
     try {
+      final currentUrl = await controller.currentUrl();
+      final uri = Uri.tryParse(currentUrl ?? '');
+      if (!mounted ||
+          uri == null ||
+          !ExternalLinkService.isParishWebsite(uri)) {
+        return;
+      }
+
       await controller.runJavaScript('''
         (function() {
           if (window.parishLinkHandlerInstalled) return;
@@ -559,12 +587,20 @@ class _ParishHomePageState extends State<ParishHomePage>
         })();
       ''');
     } catch (error) {
-      debugPrint('Link handler error: $error');
+      logDebug('Link handler error: $error');
     }
   }
 
   Future<void> jumpToNews() async {
     try {
+      final currentUrl = await controller.currentUrl();
+      final uri = Uri.tryParse(currentUrl ?? '');
+      if (!mounted ||
+          uri == null ||
+          !ExternalLinkService.isParishWebsite(uri)) {
+        return;
+      }
+
       await controller.runJavaScript('''
         (function() {
           const headings = document.querySelectorAll(
@@ -585,7 +621,7 @@ class _ParishHomePageState extends State<ParishHomePage>
         })();
       ''');
     } catch (error) {
-      debugPrint('News navigation error: $error');
+      logDebug('News navigation error: $error');
     }
   }
 

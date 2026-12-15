@@ -1,8 +1,13 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:pdfrx/pdfrx.dart';
 
 import '../services/bulletin_storage.dart';
 import '../services/bulletin_sharing.dart';
+import '../services/secure_pdf_service.dart';
 
 class PdfViewerScreen extends StatefulWidget {
   final Uri pdfUri;
@@ -16,37 +21,114 @@ class PdfViewerScreen extends StatefulWidget {
 class _PdfViewerScreenState extends State<PdfViewerScreen> {
   bool isDownloading = false;
   bool isDownloaded = false;
-  bool isChecking = true;
+  bool isLoading = true;
   bool isSharing = false;
+  bool hasLoadError = false;
+
+  File? viewingFile;
+  Directory? viewingDirectory;
 
   @override
   void initState() {
     super.initState();
-    checkDownloadStatus();
+    loadBulletin();
   }
 
-  Future<void> checkDownloadStatus() async {
+  void logDebug(String message) {
+    if (kDebugMode) {
+      debugPrint(message);
+    }
+  }
+
+  Future<void> cleanupViewingDirectory(Directory? directory) async {
+    if (directory == null) return;
+
     try {
-      final downloaded = await BulletinStorage.isDownloaded(widget.pdfUri);
+      if (await directory.exists()) {
+        await directory.delete(recursive: true);
+      }
+    } on FileSystemException catch (error) {
+      logDebug('Temporary PDF cleanup error: $error');
+    }
+  }
+
+  Future<void> loadBulletin() async {
+    Directory? temporaryDirectory;
+
+    setState(() {
+      isLoading = true;
+      hasLoadError = false;
+      viewingFile = null;
+    });
+
+    try {
+      SecurePdfService.validateUrl(widget.pdfUri);
+
+      final savedFile = await BulletinStorage.getBulletinFile(widget.pdfUri);
+
+      if (await savedFile.exists()) {
+        if (!mounted) return;
+
+        setState(() {
+          viewingFile = savedFile;
+          isDownloaded = true;
+          isLoading = false;
+        });
+
+        return;
+      }
+
+      final bytes = await SecurePdfService.fetchPdf(widget.pdfUri);
+
+      if (!mounted) return;
+
+      final tempDirectory = await getTemporaryDirectory();
+
+      final viewingRoot = Directory('${tempDirectory.path}/viewed_bulletins');
+
+      await viewingRoot.create(recursive: true);
+
+      temporaryDirectory = await viewingRoot.createTemp('view_');
+
+      final fileName = BulletinStorage.getFileName(widget.pdfUri);
+
+      final file = File('${temporaryDirectory.path}/$fileName');
+
+      await file.writeAsBytes(bytes, flush: true);
+
+      if (!mounted) {
+        await cleanupViewingDirectory(temporaryDirectory);
+        return;
+      }
+
+      setState(() {
+        viewingDirectory = temporaryDirectory;
+        viewingFile = file;
+        isDownloaded = false;
+        isLoading = false;
+      });
+    } catch (error) {
+      logDebug('PDF loading error: $error');
+
+      await cleanupViewingDirectory(temporaryDirectory);
 
       if (!mounted) return;
 
       setState(() {
-        isDownloaded = downloaded;
+        isLoading = false;
+        hasLoadError = true;
       });
-    } catch (error) {
-      debugPrint('Download status error: $error');
-    } finally {
-      if (mounted) {
-        setState(() {
-          isChecking = false;
-        });
-      }
     }
   }
 
   Future<void> downloadBulletin() async {
-    if (isDownloading || isDownloaded || isSharing) return;
+    if (isDownloading ||
+        isDownloaded ||
+        isSharing ||
+        isLoading ||
+        hasLoadError) {
+      return;
+    }
 
     setState(() {
       isDownloading = true;
@@ -55,7 +137,7 @@ class _PdfViewerScreenState extends State<PdfViewerScreen> {
     try {
       final file = await BulletinStorage.downloadBulletin(widget.pdfUri);
 
-      debugPrint('Bulletin saved: ${file.path}');
+      logDebug('Bulletin saved: ${file.path}');
 
       if (!mounted) return;
 
@@ -67,7 +149,7 @@ class _PdfViewerScreenState extends State<PdfViewerScreen> {
         const SnackBar(content: Text('Bulletin saved for offline reading.')),
       );
     } catch (error) {
-      debugPrint('Bulletin download error: $error');
+      logDebug('Bulletin download error: $error');
 
       if (!mounted) return;
 
@@ -86,7 +168,9 @@ class _PdfViewerScreenState extends State<PdfViewerScreen> {
   }
 
   Future<void> shareBulletin(BuildContext buttonContext) async {
-    if (isSharing || isDownloading) return;
+    if (isSharing || isDownloading || isLoading || hasLoadError) {
+      return;
+    }
 
     final box = buttonContext.findRenderObject() as RenderBox?;
 
@@ -105,7 +189,7 @@ class _PdfViewerScreenState extends State<PdfViewerScreen> {
 
       await BulletinSharing.shareFile(file, sharePositionOrigin: shareOrigin);
     } catch (error) {
-      debugPrint('Bulletin sharing error: $error');
+      logDebug('Bulletin sharing error: $error');
 
       if (!mounted) return;
 
@@ -123,6 +207,65 @@ class _PdfViewerScreenState extends State<PdfViewerScreen> {
     }
   }
 
+  Widget buildViewerBody() {
+    if (isLoading) {
+      return const Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            CircularProgressIndicator(color: Color(0xFF294F53)),
+            SizedBox(height: 20),
+            Text('Loading parish bulletin...'),
+          ],
+        ),
+      );
+    }
+
+    if (hasLoadError || viewingFile == null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const Icon(
+                Icons.picture_as_pdf_outlined,
+                size: 64,
+                color: Color(0xFF294F53),
+              ),
+              const SizedBox(height: 20),
+              const Text(
+                'Unable to load bulletin',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 12),
+              const Text(
+                'Please check your internet connection '
+                'and try again.',
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 24),
+              FilledButton.icon(
+                onPressed: loadBulletin,
+                icon: const Icon(Icons.refresh),
+                label: const Text('Try Again'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return PdfViewer.file(viewingFile!.path);
+  }
+
+  @override
+  void dispose() {
+    cleanupViewingDirectory(viewingDirectory);
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -131,7 +274,7 @@ class _PdfViewerScreenState extends State<PdfViewerScreen> {
         foregroundColor: Colors.white,
         title: const Text('Parish Bulletin'),
         actions: [
-          if (isChecking || isDownloading)
+          if (isDownloading)
             const Padding(
               padding: EdgeInsets.all(16),
               child: SizedBox(
@@ -159,7 +302,9 @@ class _PdfViewerScreenState extends State<PdfViewerScreen> {
             IconButton(
               icon: const Icon(Icons.download),
               tooltip: 'Download bulletin',
-              onPressed: isSharing ? null : downloadBulletin,
+              onPressed: isSharing || isLoading || hasLoadError
+                  ? null
+                  : downloadBulletin,
             ),
           if (isSharing)
             const Padding(
@@ -178,14 +323,14 @@ class _PdfViewerScreenState extends State<PdfViewerScreen> {
               builder: (buttonContext) => IconButton(
                 icon: const Icon(Icons.share),
                 tooltip: 'Share bulletin',
-                onPressed: isDownloading
+                onPressed: isDownloading || isLoading || hasLoadError
                     ? null
                     : () => shareBulletin(buttonContext),
               ),
             ),
         ],
       ),
-      body: SafeArea(child: PdfViewer.uri(widget.pdfUri)),
+      body: SafeArea(child: buildViewerBody()),
     );
   }
 }

@@ -1,7 +1,8 @@
 import 'dart:io';
 
-import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
+
+import 'secure_pdf_service.dart';
 
 class BulletinStorage {
   static Future<Directory> getBulletinDirectory() async {
@@ -42,37 +43,34 @@ class BulletinStorage {
 
   static Future<bool> isDownloaded(Uri uri) async {
     final file = await getBulletinFile(uri);
+
     return await file.exists();
   }
 
   static Future<File> downloadBulletin(Uri uri) async {
+    SecurePdfService.validateUrl(uri);
+
     final file = await getBulletinFile(uri);
 
     if (await file.exists()) {
       return file;
     }
 
-    final response = await http.get(uri).timeout(const Duration(seconds: 60));
+    final bytes = await SecurePdfService.fetchPdf(uri);
 
-    if (response.statusCode != 200) {
-      throw Exception('Download failed: HTTP ${response.statusCode}');
-    }
+    final temporaryDirectory = await file.parent.createTemp('download_');
 
-    final bytes = response.bodyBytes;
-
-    if (bytes.length < 5 || String.fromCharCodes(bytes.take(5)) != '%PDF-') {
-      throw Exception('Downloaded file is not a valid PDF.');
-    }
-
-    final temporaryFile = File('${file.path}.tmp');
+    final temporaryFile = File(
+      '${temporaryDirectory.path}/${getFileName(uri)}',
+    );
 
     try {
       await temporaryFile.writeAsBytes(bytes, flush: true);
 
       return await temporaryFile.rename(file.path);
     } finally {
-      if (await temporaryFile.exists()) {
-        await temporaryFile.delete();
+      if (await temporaryDirectory.exists()) {
+        await temporaryDirectory.delete(recursive: true);
       }
     }
   }
